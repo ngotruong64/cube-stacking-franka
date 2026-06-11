@@ -9,3 +9,6 @@ __pycache__/
 *.log
 
 videos/
+
+# Transient camera-capture file written by the viewport snippet
+cam_args.txt

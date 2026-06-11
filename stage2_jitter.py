@@ -20,10 +20,18 @@ parser.add_argument("--disable_fabric", action="store_true", default=False)
 parser.add_argument("--debug_env_logs", action="store_true", default=False)
 parser.add_argument("--video", action=argparse.BooleanOptionalAction, default=True)
 parser.add_argument("--video_length", type=int, default=3000)
+parser.add_argument("--video_seconds", type=float, default=120.0,
+                    help="Target recorded video duration in seconds; overrides --video_length when > 0.")
 parser.add_argument("--video_folder", type=str, default="videos/stage2_jitter")
 parser.add_argument("--video_fps", type=int, default=60)
 parser.add_argument("--video_width", type=int, default=1998)
 parser.add_argument("--video_height", type=int, default=1080)
+parser.add_argument("--cam_eye", type=float, nargs=3, default=[6.394, 5.831, 3.054], metavar=("X", "Y", "Z"),
+                    help="Override recording camera eye position; read it from the IsaacLab Viewer panel or the /OmniverseKit_persp console snippet.")
+parser.add_argument("--cam_lookat", type=float, nargs=3, default=[5.174, 4.642, 2.006], metavar=("X", "Y", "Z"),
+                    help="Override recording camera look-at target.")
+parser.add_argument("--cam_origin", type=str, default="world", choices=["world", "env"],
+                    help="Frame of reference for --cam_eye/--cam_lookat. Use 'world' for absolute coords read from the viewport camera.")
 AppLauncher.add_app_launcher_args(parser)
 args_cli = parser.parse_args()
 if args_cli.video:
@@ -272,7 +280,15 @@ def main():
     env_cfg = parse_env_cfg(task, device=args_cli.device, num_envs=args_cli.num_envs, use_fabric=not args_cli.disable_fabric)
     env_cfg.episode_length_s = 150.0
     if args_cli.video: env_cfg.viewer.resolution = (args_cli.video_width, args_cli.video_height)
+    if args_cli.cam_origin is not None:
+        env_cfg.viewer.origin_type = args_cli.cam_origin
+    if args_cli.cam_eye is not None:
+        env_cfg.viewer.eye = tuple(args_cli.cam_eye)
+    if args_cli.cam_lookat is not None:
+        env_cfg.viewer.lookat = tuple(args_cli.cam_lookat)
     video_capture_fps = natural_video_fps(env_cfg)
+    if args_cli.video_seconds > 0:
+        args_cli.video_length = int(round(args_cli.video_seconds * video_capture_fps))
     for name, color in {"cube_1": (0.0,0.233,1.0), "cube_2": (1.0,0.0,0.0), "cube_3": (1.0,1.0,0.0)}.items():
         getattr(env_cfg.scene, name).spawn.visual_material = sim_utils.PreviewSurfaceCfg(diffuse_color=color, roughness=0.45)
     if hasattr(env_cfg, "terminations"):
