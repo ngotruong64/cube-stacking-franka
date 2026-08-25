@@ -1,0 +1,11 @@
+import omni.usd
+from pxr import UsdGeom, Usd, Gf
+from omni.kit.viewport.utility import get_active_viewport
+
+vp = get_active_viewport()
+m = UsdGeom.Xformable(omni.usd.get_context().get_stage().GetPrimAtPath(vp.camera_path.pathString)).ComputeLocalToWorldTransform(Usd.TimeCode.Default())
+eye = m.Transform(Gf.Vec3d(0, 0, 0))     # tâm camera (world)
+tgt = m.Transform(Gf.Vec3d(0, 0, -2))    # điểm 2m phía trước camera (local -Z) → world
+line = f"--cam_origin world --cam_eye {eye[0]:.3f} {eye[1]:.3f} {eye[2]:.3f} --cam_lookat {tgt[0]:.3f} {tgt[1]:.3f} {tgt[2]:.3f}"
+print(line)
+open("/home/truongnq/Desktop/3cube/cam_args.txt", "w").write(line + "\n")

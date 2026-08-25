@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """
-Stage 1 — NORMAL: Stack and unstack accurately, no jitter, no freeze.
+Stage 1 — NORMAL: Continuously stack and unstack, no jitter, no freeze.
+
+Runs an endless loop — stack the 3 cubes, unstack them back to their original
+spots, then immediately stack again — without finishing or resetting between
+cycles. (The env only resets as a safety net if a cube is actually dropped or a
+phase stalls > 12 s.)
 
 Usage:
     conda activate env_isaaclab
@@ -236,6 +241,11 @@ class StackSM:
         self.dist_th_tight = 0.012
         self.dist_th_loose = 0.05
         self.rot_th = 0.15
+        # Fallbacks: if a waypoint can't quite hit its arrival threshold (IK can't
+        # reach it exactly, or the yaw won't align), advance anyway after this many
+        # seconds so the arm never stands frozen waiting on the 12 s phase timeout.
+        self.waypoint_timeout = 1.5  # hover/transit waypoints (ABOVE_*, LIFT, RETREAT)
+        self.tight_timeout = 1.5     # grasp/place descent (DOWN_PICK, DOWN_PLACE)
         self.hover = 0.14
         self.cube_h = 0.045
         self.place_margin = 0.006
@@ -354,9 +364,9 @@ class StackSM:
             s, d, r, t = self.state[i].item(), dist[i].item(), rot_err_norm[i].item(), self.timer[i].item()
             advance = False
             if s == S.REST: advance = (t >= WAIT[S.REST])
-            elif s in LOOSE_POS_ONLY: advance = d < self.dist_th_loose
-            elif s in LOOSE_WITH_ROT: advance = (d < self.dist_th_loose) and (r < self.rot_th)
-            elif s in TIGHT_BOTH: advance = (d < self.dist_th_tight) and (r < self.rot_th)
+            elif s in LOOSE_POS_ONLY: advance = (d < self.dist_th_loose) or (t >= self.waypoint_timeout)
+            elif s in LOOSE_WITH_ROT: advance = ((d < self.dist_th_loose) and (r < self.rot_th)) or (t >= self.waypoint_timeout)
+            elif s in TIGHT_BOTH: advance = ((d < self.dist_th_tight) and (r < self.rot_th)) or (t >= self.tight_timeout)
             elif s == S.GRASP: advance = (t >= WAIT[S.GRASP])
             elif s == S.RELEASE: advance = (t >= WAIT[S.RELEASE])
             elif s == S.NEXT: advance = True
@@ -382,7 +392,11 @@ class StackSM:
                     if ph < 3:
                         self.phase[i] = ph + 1; self.phase_timer[i] = 0.0; self.state[i] = S.REST
                     else:
-                        self.phase[i] = 4; self.phase_timer[i] = 0.0; self.state[i] = S.DONE
+                        # Loop forever: once fully unstacked (cubes back at their
+                        # original spots), start a new stack cycle instead of
+                        # finishing. stack -> unstack -> stack -> unstack -> ...
+                        # No DONE, so no 1 s hold and no force-reset.
+                        self.phase[i] = 0; self.phase_timer[i] = 0.0; self.state[i] = S.REST
                     self.timer[i] = 0.0
                 elif s == S.RETREAT:
                     self.state[i] = S.NEXT; self.timer[i] = 0.0
