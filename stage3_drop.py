@@ -24,7 +24,7 @@ parser.add_argument("--video_seconds", type=float, default=120.0,
                     help="Target recorded video duration in seconds; overrides --video_length when > 0.")
 parser.add_argument("--video_folder", type=str, default="videos/stage3_drop")
 parser.add_argument("--video_fps", type=int, default=60)
-parser.add_argument("--video_width", type=int, default=1998)
+parser.add_argument("--video_width", type=int, default=2048)
 parser.add_argument("--video_height", type=int, default=1080)
 parser.add_argument("--cam_eye", type=float, nargs=3, default=[6.394, 5.831, 3.054], metavar=("X", "Y", "Z"),
                     help="Override recording camera eye position; read it from the IsaacLab Viewer panel or the /OmniverseKit_persp console snippet.")
