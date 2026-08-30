@@ -1,0 +1,93 @@
+stage_figure8.py -- run parameters
+written           2026-08-30 23:11:45
+command           stage_figure8.py --num_envs 64 --swing lateral --video_seconds 180 --headless --cam_origin world --cam_eye 6.334 5.955 2.707 --cam_lookat 5.098 4.671 1.799 --video_folder videos/final/lateral
+reconstructed     yes -- this take was recorded before the params file existed;
+                  regenerated afterwards from the identical settings and seed, so every
+                  number below is what the run used, but the file is not a live artefact
+                  of it. Later runs write their own during the take.
+
+task              Isaac-Stack-Cube-Franka-v0
+envs              64
+video             2048x1080, 180 s, captured 50 fps -> encoded 60 fps
+control           50 Hz (decimation 2)
+fingertips        0.451 m above the table at the anchor pose
+
+NOTE: --speed 0.70 rewrote the periods, efforts and noise rates below.
+      'typed -> effective' shows both; anything without an arrow was not dilated.
+
+[Motion]
+  swing              lateral
+  upright            False
+  speed              0.7
+  amplitude          1.0
+  aspect             1.5
+  reach_tilt         18.0
+  wrist_rate         2.0
+  elbow_snap         0.15
+  counter_roll       0.2
+  period_min         1.8 -> 2.571
+  period_max         2.6 -> 3.714
+
+[Anchor pose (rad)]
+  j1                 0.0
+  shoulder           0.15
+  j3                 0.0
+  elbow              -1.6
+  j5                 0.0
+  wrist              1.9
+  j7                 0.0
+  finger_gap         0.018
+
+[Speed budget]
+  pan_effort         0.9 -> 0.63
+  elbow_effort       1.0 -> 0.7
+  shoulder_effort    0.3 -> 0.21
+  wrist_effort       1.0 -> 0.7
+  twist_effort       1.0 -> 0.7
+  vel_limit_scale    1.0
+  min_height         0.2
+
+[Randomness]
+  wander             0.4
+  wander_hz_min      0.03 -> 0.021
+  wander_hz_max      0.16 -> 0.112
+  noise              0.045
+  noise_hz           0.8 -> 0.56
+  jitter             0.0015 -> 0.00105
+  seed               42
+
+[Onset]
+  pose_first         0.0
+  pose_ramp          1.0
+  draw_first         0.0
+  draw_ramp          1.0
+  start_spread       0.0
+
+[Look]
+  bg_color           None
+  bg_intensity       None
+  key_light          0.0
+
+[Capture]
+  num_envs           64
+  video_seconds      180.0
+  video_fps          60
+  video_width        2048
+  video_height       1080
+  decimation         2
+  cam_origin         world
+  cam_eye            [6.334, 5.955, 2.707]
+  cam_lookat         [5.098, 4.671, 1.799]
+  video_folder       videos/final/lateral
+
+[Derived]
+  Motion: lateral swing, lying infinity sign | nominal path 0.47 m wide x 0.24 m tall x 0.14 m deep (arm 0, before the centre drift moves it around)
+  Amplitude scale 1.00 of what the budget and the table allow
+  Amplitudes (deg): pan J1 [23..33] | shoulder J2 [2..3] | ELBOW J4 [9..12] | twist J5 [11..15] | wrist J6 [11..15] J7 [11..15]
+  Peak wave speed vs rated Panda: J1 50% J3 10% J2 8% J4 47% J5 39% J6 39% J7 39%
+  Noise reserved out of that budget: J1 13% J4 23% J6 31% (tremor 45 mrad @ 0.6 Hz + jitter 1.1 mrad/step, at the wrist)
+  Wander 0.40: rate +-12%, size -16%, centres J2 0.04 J4 0.06 J6 0.08 J7 0.10 rad, drifting at 0.021-0.112 Hz
+  Nominal periods [2.58..3.7] s | elbow [0.54..0.77] cycles/s (two reversals each) | wrist [0.54..0.77] cycles/s
+  Worst-case hand clearance: [0.22..0.25] m (floor 0.20)
+  Every arm at full size by t=1.3s (pose [0.0..0.0], draw [0.3..0.3])
+
