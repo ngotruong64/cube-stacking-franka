@@ -48,9 +48,9 @@ simulation_app = app_launcher.app
 
 import math
 import os
-import glob
 import shutil
 import subprocess
+import numpy as np
 import gymnasium as gym
 import torch
 import isaaclab.sim as sim_utils
@@ -115,37 +115,82 @@ def ffmpeg_executable() -> str | None:
         return None
 
 
-def convert_latest_video_fps(video_folder: str, target_fps: int, capture_fps: int):
-    if target_fps <= 0 or target_fps == capture_fps:
-        return
-    ffmpeg = ffmpeg_executable()
-    if ffmpeg is None:
-        print(f"[WARN] ffmpeg not found. Kept video at {capture_fps} fps.", flush=True)
-        return
-    candidates = [
-        path for path in glob.glob(os.path.join(video_folder, "*.mp4"))
-        if ".tmp-" not in os.path.basename(path)
-    ]
-    if not candidates:
-        print(f"[WARN] No mp4 found in {os.path.abspath(video_folder)}.", flush=True)
-        return
-    src = max(candidates, key=os.path.getmtime)
-    tmp = f"{src[:-4]}.tmp-{target_fps}fps.mp4"
-    cmd = [
-        ffmpeg, "-y", "-i", src,
-        "-vf", f"fps={target_fps}",
-        "-c:v", "libx264", "-pix_fmt", "yuv420p",
-        "-movflags", "+faststart", tmp,
-    ]
-    print(f"[INFO] Converting {os.path.basename(src)} to {target_fps} fps.", flush=True)
-    result = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-    if result.returncode != 0:
-        if os.path.exists(tmp):
-            os.remove(tmp)
-        print(f"[WARN] Could not convert video to {target_fps} fps.\n{result.stderr[-1200:]}", flush=True)
-        return
-    os.replace(tmp, src)
-    print(f"[INFO] Final video: {src} ({target_fps} fps).", flush=True)
+class StreamingVideoWriter:
+    """Pipe rendered frames straight into ffmpeg instead of hoarding them in RAM.
+
+    ``gym.wrappers.RecordVideo`` appends every frame to a list and encodes once
+    at close, which is 6.3 MiB per frame at 2048x1080 -- a 3-minute take needs
+    ~22 GiB and gets OOM-killed on a 32 GB box. Writing each frame as it is
+    rendered keeps memory flat at a few hundred MB however long the take runs,
+    and leaves a playable file behind if the run is interrupted.
+
+    ffmpeg resamples from the sim's natural rate to ``target_fps`` in the same
+    pass, so the separate re-encode step the other stage scripts do is gone.
+    """
+
+    def __init__(self, folder: str, capture_fps: int, target_fps: int, name: str = "rl-video-step-0.mp4"):
+        self.path = os.path.join(folder, name)
+        self.capture_fps = capture_fps
+        self.target_fps = target_fps if target_fps > 0 else capture_fps
+        self.proc = None
+        self.frames = 0
+        self.size = None
+        os.makedirs(folder, exist_ok=True)
+
+    def _start(self, width: int, height: int):
+        ffmpeg = ffmpeg_executable()
+        if ffmpeg is None:
+            raise SystemExit("[ERROR] No ffmpeg found (neither on PATH nor via imageio_ffmpeg). "
+                             "Install one, or re-run with --no-video.")
+        cmd = [
+            ffmpeg, "-y", "-loglevel", "error",
+            "-f", "rawvideo", "-pix_fmt", "rgb24",
+            "-s", f"{width}x{height}", "-r", str(self.capture_fps), "-i", "-",
+            "-vf", f"fps={self.target_fps}",
+            "-c:v", "libx264", "-preset", "medium", "-crf", "18",
+            "-pix_fmt", "yuv420p", "-movflags", "+faststart", self.path,
+        ]
+        self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE)
+        self.size = (width, height)
+        print(f"[INFO] Streaming video to: {os.path.abspath(self.path)} "
+              f"({width}x{height}, captured at {self.capture_fps} fps, written at {self.target_fps} fps)", flush=True)
+
+    def write(self, frame):
+        if frame is None:
+            return
+        frame = np.ascontiguousarray(frame, dtype=np.uint8)
+        height, width = frame.shape[0], frame.shape[1]
+        if self.proc is None:
+            self._start(width, height)
+        elif (width, height) != self.size:
+            # The viewport can only change size if something reconfigured it
+            # mid-run; ffmpeg was started for one size and cannot switch.
+            print(f"[WARN] Frame size changed {self.size} -> {(width, height)}; dropping frame.", flush=True)
+            return
+        try:
+            self.proc.stdin.write(frame.tobytes())
+        except BrokenPipeError:
+            print("[WARN] ffmpeg exited early; stopping capture.", flush=True)
+            self.proc = None
+            return
+        self.frames += 1
+
+    def close(self):
+        if self.proc is None:
+            return
+        try:
+            self.proc.stdin.close()
+        except BrokenPipeError:
+            pass
+        code = self.proc.wait()
+        self.proc = None
+        if code != 0:
+            print(f"[WARN] ffmpeg exited with code {code}; {self.path} may be truncated.", flush=True)
+            return
+        size_mb = os.path.getsize(self.path) / (1024 * 1024) if os.path.exists(self.path) else 0.0
+        seconds = self.frames / max(self.capture_fps, 1)
+        print(f"[INFO] Final video: {self.path} ({self.frames} frames, {seconds:.1f}s, "
+              f"{self.target_fps} fps, {size_mb:.1f} MB).", flush=True)
 
 
 def yaw_from_quat(q: torch.Tensor) -> torch.Tensor:
@@ -456,11 +501,10 @@ def main():
                 setattr(env_cfg.terminations, term_name, None)
 
     print(f"[INFO] Stage 1 NORMAL | Task: {task} | num_envs: {args_cli.num_envs}", flush=True)
+    recorder = None
     if args_cli.video:
         env = gym.make(task, cfg=env_cfg, render_mode="rgb_array")
-        env = gym.wrappers.RecordVideo(env, video_folder=args_cli.video_folder, step_trigger=lambda step: step == 0,
-                                        video_length=args_cli.video_length, fps=video_capture_fps, disable_logger=True)
-        print(f"[INFO] Recording video to: {os.path.abspath(args_cli.video_folder)}", flush=True)
+        recorder = StreamingVideoWriter(args_cli.video_folder, video_capture_fps, args_cli.video_fps)
     else:
         env = gym.make(task, cfg=env_cfg)
 
@@ -469,48 +513,53 @@ def main():
                  device=env.unwrapped.device, debug_env_logs=args_cli.debug_env_logs)
 
     step = 0
-    while simulation_app.is_running():
-        with torch.inference_mode():
-            ee_frame = env.unwrapped.scene["ee_frame"]
-            ee_pos = ee_frame.data.target_pos_w[..., 0, :].clone() - env.unwrapped.scene.env_origins
-            ee_quat = ee_frame.data.target_quat_w[..., 0, :].clone()
-            c1 = env.unwrapped.scene["cube_1"]; c2 = env.unwrapped.scene["cube_2"]; c3 = env.unwrapped.scene["cube_3"]
-            origins = env.unwrapped.scene.env_origins
-            c1_pos, c2_pos, c3_pos = c1.data.root_pos_w - origins, c2.data.root_pos_w - origins, c3.data.root_pos_w - origins
-            c1_q, c2_q, c3_q = c1.data.root_quat_w, c2.data.root_quat_w, c3.data.root_quat_w
+    try:
+        while simulation_app.is_running():
+            with torch.inference_mode():
+                ee_frame = env.unwrapped.scene["ee_frame"]
+                ee_pos = ee_frame.data.target_pos_w[..., 0, :].clone() - env.unwrapped.scene.env_origins
+                ee_quat = ee_frame.data.target_quat_w[..., 0, :].clone()
+                c1 = env.unwrapped.scene["cube_1"]; c2 = env.unwrapped.scene["cube_2"]; c3 = env.unwrapped.scene["cube_3"]
+                origins = env.unwrapped.scene.env_origins
+                c1_pos, c2_pos, c3_pos = c1.data.root_pos_w - origins, c2.data.root_pos_w - origins, c3.data.root_pos_w - origins
+                c1_q, c2_q, c3_q = c1.data.root_quat_w, c2.data.root_quat_w, c3.data.root_quat_w
 
-            actions = sm.compute(ee_pos, ee_quat, c1_pos, c2_pos, c3_pos, c1_q, c2_q, c3_q)
-            obs, rew, terminated, truncated, info = env.step(actions)
+                actions = sm.compute(ee_pos, ee_quat, c1_pos, c2_pos, c3_pos, c1_q, c2_q, c3_q)
+                obs, rew, terminated, truncated, info = env.step(actions)
+                if recorder is not None:
+                    recorder.write(env.render())
 
-            cube_dropped = (c1_pos[:, 2] < 0.01) | (c2_pos[:, 2] < 0.01) | (c3_pos[:, 2] < 0.01)
-            cube_lost = sm.check_cube_lost(ee_pos, c2_pos, c3_pos)
-            phase_timeout = sm.check_phase_timeout()
-            reset_mask = cube_dropped | cube_lost | phase_timeout | sm.force_reset_mask()
+                cube_dropped = (c1_pos[:, 2] < 0.01) | (c2_pos[:, 2] < 0.01) | (c3_pos[:, 2] < 0.01)
+                cube_lost = sm.check_cube_lost(ee_pos, c2_pos, c3_pos)
+                phase_timeout = sm.check_phase_timeout()
+                reset_mask = cube_dropped | cube_lost | phase_timeout | sm.force_reset_mask()
 
-            if reset_mask.any():
-                reset_ids = reset_mask.nonzero(as_tuple=False).squeeze(-1)
-                env.unwrapped._reset_idx(reset_ids)
-                sm.reset_idx(reset_ids)
-                print(f"[{step:5d}] manual-reset: {format_env_ids(reset_ids)}", flush=True)
+                if reset_mask.any():
+                    reset_ids = reset_mask.nonzero(as_tuple=False).squeeze(-1)
+                    env.unwrapped._reset_idx(reset_ids)
+                    sm.reset_idx(reset_ids)
+                    print(f"[{step:5d}] manual-reset: {format_env_ids(reset_ids)}", flush=True)
 
-            dones = terminated | truncated
-            if dones.any():
-                done_ids = dones.nonzero(as_tuple=False).squeeze(-1)
-                sm.reset_idx(done_ids)
+                dones = terminated | truncated
+                if dones.any():
+                    done_ids = dones.nonzero(as_tuple=False).squeeze(-1)
+                    sm.reset_idx(done_ids)
 
-            step += 1
-            if step == 1 or step % 100 == 0:
-                sn = [STATE_NAMES[s] for s in sm.state.tolist()]
-                ph = sm.phase.tolist()
-                print(f"[{step:5d}] t={sm.global_time:.1f}s | Stage 1 NORMAL | states={sn} ph={ph}", flush=True)
+                step += 1
+                if step == 1 or step % 100 == 0:
+                    sn = [STATE_NAMES[s] for s in sm.state.tolist()]
+                    ph = sm.phase.tolist()
+                    print(f"[{step:5d}] t={sm.global_time:.1f}s | Stage 1 NORMAL | states={sn} ph={ph}", flush=True)
 
-            if args_cli.video and step >= args_cli.video_length:
-                print(f"[{step:5d}] Video length reached.", flush=True)
-                break
+                if args_cli.video and step >= args_cli.video_length:
+                    print(f"[{step:5d}] Video length reached.", flush=True)
+                    break
 
+    except KeyboardInterrupt:
+        print("\n[INFO] Interrupted -- finalising the video written so far.", flush=True)
+    if recorder is not None:
+        recorder.close()
     env.close()
-    if args_cli.video:
-        convert_latest_video_fps(args_cli.video_folder, args_cli.video_fps, video_capture_fps)
 
 
 if __name__ == "__main__":
