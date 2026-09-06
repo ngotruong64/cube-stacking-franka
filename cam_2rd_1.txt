@@ -1,0 +1,1 @@
+--cam_origin world --cam_eye 5.083 4.656 0.967 --cam_lookat 3.822 3.410 0.041
